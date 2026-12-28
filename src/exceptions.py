@@ -302,6 +302,14 @@ class WebhookTenantUnresolved(HonchoException):
 
 
 @final
+class ModelRefusalError(HonchoException):
+    """The provider declined generation. Never save its refusal as a memory."""
+
+    status_code = 422
+    detail = "The model provider refused this generation"
+
+
+@final
 class UpstreamLLMError(HonchoException):
     """Raised when the upstream model provider is unreachable or failing.
 

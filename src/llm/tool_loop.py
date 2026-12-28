@@ -42,6 +42,7 @@ from src.utils.types import (
     set_last_tool_metadata,
 )
 
+from .backend import OpenedStream
 from .conversation import strip_thinking_blocks
 from .errors import llm_retry_condition
 from .executor import honcho_llm_call_inner
@@ -359,7 +360,7 @@ async def stream_final_response(
         async for chunk in stream:
             yield chunk
     finally:
-        if isinstance(stream, AsyncGenerator):
+        if isinstance(stream, (AsyncGenerator, OpenedStream)):
             await stream.aclose()
 
 

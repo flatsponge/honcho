@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Protocol, final, runtime_checkable
 
 from pydantic import BaseModel
 
@@ -43,6 +43,44 @@ class StreamChunk:
     is_done: bool = False
     finish_reason: str | None = None
     output_tokens: int | None = None
+    input_tokens: int | None = None
+    cache_read_input_tokens: int | None = None
+    cache_creation_input_tokens: int | None = None
+
+
+@final
+class OpenedStream[T](AsyncIterator[T]):
+    """An iterator owning a resource acquired *before* iteration.
+
+    An unstarted async generator ignores its finally block on aclose(). Keep
+    the owner explicit so cancelling before the first token still closes HTTP.
+    """
+
+    def __init__(
+        self, chunks: AsyncGenerator[T], close: Callable[[], Awaitable[None]]
+    ) -> None:
+        self._chunks = chunks
+        self._close = close
+        self._closed = False
+        # The provider may bill a terminal response that failed or was refused.
+        self.usage: tuple[int, int, int, int] | None = None
+
+    async def __anext__(self) -> T:
+        if self._closed:
+            raise StopAsyncIteration
+        try:
+            return await anext(self._chunks)
+        except BaseException:
+            await self.aclose()
+            raise
+
+    async def aclose(self) -> None:
+        if not self._closed:
+            self._closed = True
+            try:
+                await self._chunks.aclose()
+            finally:
+                await self._close()
 
 
 @runtime_checkable
@@ -86,4 +124,4 @@ class ProviderBackend(Protocol):
         thinking_effort: str | None = None,
         max_output_tokens: int | None = None,
         extra_params: dict[str, Any] | None = None,
-    ) -> AsyncIterator[StreamChunk]: ...
+    ) -> AsyncIterator[StreamChunk] | Awaitable[AsyncIterator[StreamChunk]]: ...

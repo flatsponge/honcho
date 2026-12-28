@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator
+from inspect import isawaitable
 from typing import Any, cast
 
 from pydantic import BaseModel
@@ -244,17 +245,22 @@ async def execute_stream(
     if cache_policy is not None:
         merged_extra_params["cache_policy"] = cache_policy
 
-    return backend.stream(
-        model=config.model,
-        messages=messages,
-        max_tokens=effective_max_tokens,
-        temperature=config.temperature,
-        stop=stop if stop is not None else config.stop_sequences,
-        tools=tools,
-        tool_choice=tool_choice,
-        response_format=response_format,
-        thinking_budget_tokens=config.thinking_budget_tokens,
-        thinking_effort=config.thinking_effort,
-        max_output_tokens=effective_max_tokens,
-        extra_params=merged_extra_params,
-    )
+    try:
+        stream = backend.stream(
+            model=config.model,
+            messages=messages,
+            max_tokens=effective_max_tokens,
+            temperature=config.temperature,
+            stop=stop if stop is not None else config.stop_sequences,
+            tools=tools,
+            tool_choice=tool_choice,
+            response_format=response_format,
+            thinking_budget_tokens=config.thinking_budget_tokens,
+            thinking_effort=config.thinking_effort,
+            max_output_tokens=effective_max_tokens,
+            extra_params=merged_extra_params,
+        )
+        return await stream if isawaitable(stream) else stream
+    except Exception as exc:
+        raise_upstream_error(exc)
+        raise

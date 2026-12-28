@@ -17,6 +17,7 @@ from .codecs import ProviderCodec
 from .codecs.anthropic import AnthropicCodec
 from .codecs.gemini import GeminiCodec
 from .codecs.openai import OpenAICodec
+from .codecs.openai_responses import OpenAIResponsesCodec
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,8 +48,12 @@ MODEL_PROFILES = ModelProfileRegistry(
 )
 
 
-def profile_for(transport: ModelTransport, model: str) -> ModelProfile:
+def profile_for(
+    transport: ModelTransport, model: str, *, responses: bool = False
+) -> ModelProfile:
     """The profile for `model` on `transport`, from the default registry."""
+    if transport == "openai" and responses:
+        return ModelProfile(OpenAIResponsesCodec(), capabilities_for(transport, model))
     return MODEL_PROFILES.resolve(transport, model)
 
 

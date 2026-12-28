@@ -25,6 +25,7 @@ if not os.getenv("PYTHON_DOTENV_DISABLED"):
 logger = logging.getLogger(__name__)
 
 ModelTransport = Literal["anthropic", "openai", "gemini"]
+OpenAIAPIMode = Literal["chat_completions", "responses"]
 EmbeddingTransport = Literal["openai", "gemini"]
 EmbeddingDimensionsMode = Literal["auto", "always", "never"]
 EmbeddingEncodingFormat = Literal["float", "base64"]
@@ -196,6 +197,21 @@ def _validate_thinking_constraints(
         raise ValueError("thinking_budget_tokens must be >= 1024 for Anthropic models")
 
 
+def _validate_openai_api_mode(
+    transport: ModelTransport, params: dict[str, Any]
+) -> None:
+    if "api_mode" not in params:
+        return
+    if transport != "openai":
+        raise ValueError(
+            "provider_params.api_mode is only supported on the 'openai' transport"
+        )
+    if params["api_mode"] not in get_args(OpenAIAPIMode):
+        raise ValueError(
+            "provider_params.api_mode must be 'chat_completions' or 'responses'"
+        )
+
+
 def _validate_structured_output_mode(
     transport: ModelTransport, structured_output_mode: StructuredOutputMode | None
 ) -> None:
@@ -253,6 +269,7 @@ class FallbackModelSettings(BaseModel):
     @model_validator(mode="after")
     def _validate_runtime_shape(self) -> "FallbackModelSettings":
         _validate_thinking_constraints(self.transport, self.thinking_budget_tokens)
+        _validate_openai_api_mode(self.transport, self.overrides.provider_params)
         _validate_structured_output_mode(self.transport, self.structured_output_mode)
         return self
 
@@ -300,6 +317,7 @@ class ConfiguredModelSettings(BaseModel):
     @model_validator(mode="after")
     def _validate_runtime_shape(self) -> "ConfiguredModelSettings":
         _validate_thinking_constraints(self.transport, self.thinking_budget_tokens)
+        _validate_openai_api_mode(self.transport, self.overrides.provider_params)
         _validate_structured_output_mode(self.transport, self.structured_output_mode)
         return self
 
@@ -332,6 +350,11 @@ class ResolvedFallbackConfig(BaseModel):
     stop_sequences: list[str] | None = None
 
     cache_policy: PromptCachePolicy | None = None
+
+    @model_validator(mode="after")
+    def _validate_api_mode(self) -> "ResolvedFallbackConfig":
+        _validate_openai_api_mode(self.transport, self.provider_params)
+        return self
 
     @property
     def reasoning_effort(self) -> ThinkingEffortLevel | None:
@@ -382,7 +405,16 @@ class ModelConfig(BaseModel):
     @model_validator(mode="after")
     def _validate_thinking_constraints_on_self(self) -> "ModelConfig":
         _validate_thinking_constraints(self.transport, self.thinking_budget_tokens)
+        _validate_openai_api_mode(self.transport, self.provider_params)
         return self
+
+    @property
+    def uses_openai_responses(self) -> bool:
+        """Resolve the wire protocol per attempt, including an independent fallback."""
+        return self.transport == "openai" and (
+            self.provider_params.get("api_mode", settings.LLM.OPENAI_API_MODE)
+            == "responses"
+        )
 
     def for_model(
         self,
@@ -390,6 +422,9 @@ class ModelConfig(BaseModel):
         *,
         transport_override: ModelTransport | None = None,
     ) -> "ModelConfig":
+        _validate_openai_api_mode(
+            transport_override or self.transport, self.provider_params
+        )
         return self.model_copy(
             update={
                 "model": model_override,
@@ -874,6 +909,7 @@ class LLMSettings(HonchoSettings):
     # OpenRouter, vLLM, Together, Anyscale, self-hosted, etc.)
     ANTHROPIC_BASE_URL: str | None = None
     OPENAI_BASE_URL: str | None = None
+    OPENAI_API_MODE: OpenAIAPIMode = "chat_completions"
     GEMINI_BASE_URL: str | None = None
 
     # General LLM settings

@@ -8,8 +8,12 @@ lives here now.
 
 from __future__ import annotations
 
+import hmac
+import json
+import secrets
 from functools import lru_cache
-from typing import TYPE_CHECKING, assert_never
+from typing import TYPE_CHECKING, Any, assert_never
+from weakref import WeakKeyDictionary
 
 from src.config import ModelConfig, ModelTransport, settings
 from src.exceptions import ValidationException
@@ -216,9 +220,37 @@ def client_for_model_config(
     assert_never(provider)
 
 
+# Stateless reasoning belongs to a particular SDK client AND request route.
+# A proxy can select a different tenant using headers, query params or body
+# fields, even when the SDK client, model and base URL are unchanged. Keep a
+# random per-client key, never the credentials or the routing values.
+_responses_keys: WeakKeyDictionary[ProviderClient, bytes] = WeakKeyDictionary()
+
+
+def responses_replay_scope(
+    client: ProviderClient, config: ModelConfig, headers: dict[str, Any] | None
+) -> str:
+    key = _responses_keys.get(client)
+    if key is None:
+        key = secrets.token_bytes(32)
+        _responses_keys[client] = key
+    params = config.provider_params
+    route = [
+        str(getattr(client, "base_url", "")),
+        headers or params.get("extra_headers"),
+        params.get("extra_query"),
+        params.get("extra_body"),
+    ]
+    return hmac.digest(
+        key, json.dumps(route, sort_keys=True, default=str).encode(), "sha256"
+    ).hex()
+
+
 def backend_for_provider(
     provider: ModelTransport,
     client: ProviderClient,
+    *,
+    responses: bool = False,
 ) -> ProviderBackend:
     """Wrap a raw provider SDK client in the matching ProviderBackend adapter."""
     if provider == "anthropic":
@@ -226,6 +258,10 @@ def backend_for_provider(
 
         return AnthropicBackend(client)
     if provider == "openai":
+        if responses:
+            from .backends.openai_responses import OpenAIResponsesBackend
+
+            return OpenAIResponsesBackend(client)
         from .backends.openai import OpenAIBackend
 
         return OpenAIBackend(client)
@@ -246,7 +282,9 @@ def get_backend(config: ModelConfig) -> ProviderBackend:
     validation behavior stays consistent.
     """
     client = client_for_model_config(config.transport, config)
-    return backend_for_provider(config.transport, client)
+    return backend_for_provider(
+        config.transport, client, responses=config.uses_openai_responses
+    )
 
 
 __all__ = [

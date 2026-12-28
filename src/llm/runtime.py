@@ -250,7 +250,9 @@ def effective_temperature(temperature: float | None) -> float | None:
 
 def resolve_backend_for_plan(plan: AttemptPlan) -> Any:
     """Convenience helper: plan → ready-to-call ProviderBackend."""
-    return backend_for_provider(plan.provider, plan.client)
+    return backend_for_provider(
+        plan.provider, plan.client, responses=plan.selected_config.uses_openai_responses
+    )
 
 
 __all__ = [

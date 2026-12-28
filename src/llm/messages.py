@@ -33,6 +33,7 @@ class ModelOrigin(_Frozen):
     transport: ModelTransport
     model: str
     base_url: str | None = None
+    responses_scope: str | None = Field(default=None, exclude=True, repr=False)
 
 
 ReasoningKind = Literal[
@@ -89,6 +90,10 @@ class AIMessage(_Frozen):
     tool_calls: list[ToolCall] = Field(default_factory=list)
     reasoning: list[ReasoningPart] = Field(default_factory=list)
     origin: ModelOrigin | None = None
+    # Opaque replay state, never serialized into public results or traces.
+    responses_output: list[dict[str, Any]] = Field(
+        default_factory=list, exclude=True, repr=False
+    )
 
 
 class ToolMessage(_Frozen):

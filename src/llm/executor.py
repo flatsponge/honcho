@@ -24,8 +24,8 @@ from src.config import ModelConfig, ModelTransport
 from src.telemetry.tenant import current_tenant_id
 
 from .backend import CompletionResult as BackendCompletionResult
+from .backend import OpenedStream, ToolCallResult
 from .backend import StreamChunk as BackendStreamChunk
-from .backend import ToolCallResult
 from .capture import build_captured_call, dispatch_captured_call, has_exporters
 from .codecs import RenderTarget
 from .messages import (
@@ -36,7 +36,7 @@ from .messages import (
     coerce_messages,
 )
 from .profiles import profile_for
-from .registry import backend_for_provider, default_client
+from .registry import backend_for_provider, default_client, responses_replay_scope
 from .request_builder import (
     coerce_passthrough_mapping,
     execute_completion,
@@ -328,6 +328,9 @@ def stream_chunk_to_response_chunk(
         is_done=chunk.is_done,
         finish_reasons=[chunk.finish_reason] if chunk.finish_reason else [],
         output_tokens=chunk.output_tokens,
+        input_tokens=chunk.input_tokens,
+        cache_read_input_tokens=chunk.cache_read_input_tokens,
+        cache_creation_input_tokens=chunk.cache_creation_input_tokens,
     )
 
 
@@ -449,8 +452,6 @@ async def honcho_llm_call_inner(
 
     history = coerce_messages(messages) if messages else [UserMessage(content=prompt)]
 
-    backend = backend_for_provider(provider, client)
-
     effective_config = effective_config_for_call(
         selected_config=selected_config,
         provider=provider,
@@ -464,8 +465,16 @@ async def honcho_llm_call_inner(
     # The history is rendered for this attempt's model, so a turn produced by
     # another transport (an earlier attempt's fallback) arrives in this
     # transport's own shape.
-    target = RenderTarget(provider, model, effective_config.base_url)
-    codec = profile_for(provider, model).codec
+    responses = effective_config.uses_openai_responses
+    tenant_headers = _tenant_headers(effective_config)
+    scope = (
+        responses_replay_scope(client, effective_config, tenant_headers)
+        if responses
+        else None
+    )
+    target = RenderTarget(provider, model, effective_config.base_url, scope)
+    backend = backend_for_provider(provider, client, responses=responses)
+    codec = profile_for(provider, model, responses=responses).codec
     rendered = codec.render(history, target)
     wire_messages = rendered.messages
 
@@ -473,7 +482,9 @@ async def honcho_llm_call_inner(
     # knobs — they pass through extra_params. execute_completion merges
     # build_config_extra_params(effective_config) on top for top_p/seed/etc.
     call_extras: dict[str, Any] = {"json_mode": json_mode, "verbosity": verbosity}
-    tenant_headers = _tenant_headers(effective_config)
+    if responses and verbosity is None:
+        # Do not mask an explicit provider_params.verbosity with a call default.
+        call_extras.pop("verbosity")
     if tenant_headers:
         call_extras["extra_headers"] = tenant_headers
     if rendered.thinking_withheld:
@@ -527,7 +538,7 @@ async def honcho_llm_call_inner(
             )
             raise
 
-        async def _wrap_stream() -> AsyncIterator[HonchoLLMCallStreamChunk]:
+        async def _wrap_stream() -> AsyncGenerator[HonchoLLMCallStreamChunk]:
             stream_error: BaseException | None = None
             capture_output = has_exporters()
             parts: list[str] = []
@@ -537,16 +548,36 @@ async def honcho_llm_call_inner(
                     async for chunk in stream_iter:
                         if capture_output and chunk.content:
                             parts.append(chunk.content)
+                        if chunk.input_tokens is not None:
+                            result.input_tokens = chunk.input_tokens
+                        if chunk.cache_read_input_tokens is not None:
+                            result.cache_read_input_tokens = (
+                                chunk.cache_read_input_tokens
+                            )
+                        if chunk.cache_creation_input_tokens is not None:
+                            result.cache_creation_input_tokens = (
+                                chunk.cache_creation_input_tokens
+                            )
                         if chunk.output_tokens is not None:
                             result.output_tokens = chunk.output_tokens
                         if chunk.finish_reason is not None:
                             result.finish_reason = chunk.finish_reason
                         yield stream_chunk_to_response_chunk(chunk)
                 finally:
-                    if isinstance(stream_iter, AsyncGenerator):
+                    if isinstance(stream_iter, (AsyncGenerator, OpenedStream)):
                         await stream_iter.aclose()
             except BaseException as exc:
                 stream_error = exc
+                if (
+                    isinstance(stream_iter, OpenedStream)
+                    and stream_iter.usage is not None
+                ):
+                    (
+                        result.input_tokens,
+                        result.output_tokens,
+                        result.cache_read_input_tokens,
+                        result.cache_creation_input_tokens,
+                    ) = stream_iter.usage
                 raise
             finally:
                 result.content = "".join(parts)
@@ -565,6 +596,8 @@ async def honcho_llm_call_inner(
                     error=stream_error,
                 )
 
+        if isinstance(stream_iter, OpenedStream):
+            return OpenedStream(_wrap_stream(), stream_iter.aclose)
         return _wrap_stream()
 
     start = time.perf_counter()
@@ -584,7 +617,10 @@ async def honcho_llm_call_inner(
             extra_params=call_extras,
         )
         origin = ModelOrigin(
-            transport=provider, model=model, base_url=effective_config.base_url
+            transport=provider,
+            model=model,
+            base_url=effective_config.base_url,
+            responses_scope=scope,
         )
         response = completion_result_to_response(
             backend_result, codec.parse(backend_result, origin)
