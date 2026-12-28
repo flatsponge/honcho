@@ -191,6 +191,35 @@ def extract_openai_cache_tokens(usage: Any) -> tuple[int, int]:
     return cache_creation, cache_read
 
 
+def with_json_schema_instructions(
+    messages: list[dict[str, Any]],
+    response_format: type[BaseModel],
+    *,
+    tools_present: bool,
+) -> list[dict[str, Any]]:
+    """Add JSON-schema instructions to a copy of messages for json_object mode.
+
+    The Anthropic backend has its own schema-into-prompt injection
+    (``_append_text_to_last_message``); the two are intentionally kept
+    separate since the providers want different placement and wording.
+    """
+    instruction = _json_object_instruction(response_format, tools_present=tools_present)
+    new_messages = [dict(message) for message in messages]
+    first = new_messages[0] if new_messages else None
+    # Only merge into a leading system message when its content is a plain
+    # string; non-string content (e.g. a list of content parts) would be
+    # corrupted by f-string coercion, so prepend a fresh system message.
+    if (
+        first
+        and first.get("role") == "system"
+        and isinstance(first.get("content"), str)
+    ):
+        first["content"] = f"{first['content']}\n\n{instruction}".strip()
+    else:
+        new_messages.insert(0, {"role": "system", "content": instruction})
+    return new_messages
+
+
 class OpenAIBackend:
     """Provider backend wrapping AsyncOpenAI."""
 
@@ -689,41 +718,10 @@ class OpenAIBackend:
         Injects the schema into the prompt and requests loose JSON, so providers
         without OpenAI Structured Outputs (json_schema) support still return JSON.
         """
-        params["messages"] = self._with_json_schema_instructions(
+        params["messages"] = with_json_schema_instructions(
             params["messages"], response_format, tools_present=bool(params.get("tools"))
         )
         params["response_format"] = {"type": "json_object"}
-
-    @staticmethod
-    def _with_json_schema_instructions(
-        messages: list[dict[str, Any]],
-        response_format: type[BaseModel],
-        *,
-        tools_present: bool,
-    ) -> list[dict[str, Any]]:
-        """Add JSON-schema instructions to a copy of messages for json_object mode.
-
-        The Anthropic backend has its own schema-into-prompt injection
-        (``_append_text_to_last_message``); the two are intentionally kept
-        separate since the providers want different placement and wording.
-        """
-        instruction = _json_object_instruction(
-            response_format, tools_present=tools_present
-        )
-        new_messages = [dict(message) for message in messages]
-        first = new_messages[0] if new_messages else None
-        # Only merge into a leading system message when its content is a plain
-        # string; non-string content (e.g. a list of content parts) would be
-        # corrupted by f-string coercion, so prepend a fresh system message.
-        if (
-            first
-            and first.get("role") == "system"
-            and isinstance(first.get("content"), str)
-        ):
-            first["content"] = f"{first['content']}\n\n{instruction}".strip()
-        else:
-            new_messages.insert(0, {"role": "system", "content": instruction})
-        return new_messages
 
     @staticmethod
     def _parse_or_repair_structured_content(

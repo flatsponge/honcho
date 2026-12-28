@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar
 
 from pydantic import BaseModel, Field
 
+from .backend import OpenedStream
 from .messages import AIMessage
 
 if TYPE_CHECKING:
@@ -229,6 +230,9 @@ class HonchoLLMCallStreamChunk(BaseModel):
     is_done: bool = False
     finish_reasons: list[str] = Field(default_factory=list)
     output_tokens: int | None = None
+    input_tokens: int | None = None
+    cache_read_input_tokens: int | None = None
+    cache_creation_input_tokens: int | None = None
 
 
 class StreamingResponseWithMetadata:
@@ -300,11 +304,20 @@ class StreamingResponseWithMetadata:
     async def _iterate_with_usage_capture(
         self,
     ) -> AsyncIterator[HonchoLLMCallStreamChunk]:
+        final_stream_input_tokens = 0
+        final_stream_cache_reads = 0
+        final_stream_cache_writes = 0
         final_stream_output_tokens = 0
         accumulate = self._run_span is not None
         accumulated_text: list[str] = []
         try:
             async for chunk in self._stream:
+                if chunk.input_tokens is not None:
+                    final_stream_input_tokens = chunk.input_tokens
+                if chunk.cache_read_input_tokens is not None:
+                    final_stream_cache_reads = chunk.cache_read_input_tokens
+                if chunk.cache_creation_input_tokens is not None:
+                    final_stream_cache_writes = chunk.cache_creation_input_tokens
                 if chunk.output_tokens is not None:
                     # Take the LATEST value, not the sum — providers report
                     # the cumulative usage in the final chunk, not deltas.
@@ -315,13 +328,15 @@ class StreamingResponseWithMetadata:
             # Stream drained — fold the final-stream output tokens into the
             # tool-loop totals so DialecticCompletedEvent / downstream readers
             # see the true cost.
-            if final_stream_output_tokens > 0:
-                self.output_tokens += final_stream_output_tokens
+            self.output_tokens += final_stream_output_tokens
+            self.input_tokens += final_stream_input_tokens
+            self.cache_read_input_tokens += final_stream_cache_reads
+            self.cache_creation_input_tokens += final_stream_cache_writes
         finally:
             # Closing the public iterator must finalize the provider's trace now,
             # even when the caller stops before the next chunk arrives.
             stream = self._stream
-            if isinstance(stream, AsyncGenerator):
+            if isinstance(stream, (AsyncGenerator, OpenedStream)):
                 await stream.aclose()
             text = "".join(accumulated_text)
             # Close the run span once, stamping the streamed text as its

@@ -31,6 +31,7 @@ class RenderTarget:
     transport: ModelTransport
     model: str
     base_url: str | None = None
+    responses_scope: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -21,6 +21,10 @@ logger = logging.getLogger(__name__)
 def _message_tokens(message: ChatMessage) -> int:
     if isinstance(message, SystemMessage | UserMessage | ToolMessage):
         return estimate_tokens(message.content)
+    if message.responses_output:
+        # Includes text, tool arguments, and encrypted reasoning. Do not
+        # count the portable copies of the same text/calls a second time.
+        return estimate_tokens(json.dumps(message.responses_output, default=str))
     total = estimate_tokens(message.text or "")
     if message.tool_calls:
         total += estimate_tokens(

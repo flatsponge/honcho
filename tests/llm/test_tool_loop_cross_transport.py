@@ -130,7 +130,10 @@ async def _run(
         executed.append(name)
         return f"{name} result"
 
-    def backend_for(provider: ModelTransport, _client: object) -> FakeBackend:
+    def backend_for(
+        provider: ModelTransport, _client: object, *, responses: bool
+    ) -> FakeBackend:
+        assert not responses
         return backends[provider]
 
     with (

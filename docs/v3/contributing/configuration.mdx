@@ -63,8 +63,72 @@ For OpenAI-compatible proxies (OpenRouter, vLLM, Ollama, etc.), use `transport =
 <Note>
 Some OpenAI-compatible providers don't support OpenAI Structured Outputs (`json_schema`). Set `DERIVER_MODEL_CONFIG__STRUCTURED_OUTPUT_MODE=json_object` to request loose JSON mode and inject the schema into the prompt instead.
 
-This setting only applies to the **deriver** on the **`openai`** transport — it is the only feature that uses structured output. The dialectic, summarizer, and dreamer don't request structured output, so the setting has no effect there, and the anthropic/gemini transports reject it.
+This setting applies when a model config on the **`openai`** transport requests a response schema (for example the deriver, organizer, or a structured dialectic answer). It has no effect on a plain-text request. The anthropic/gemini transports reject it.
 </Note>
+
+### OpenAI Responses API
+
+Chat Completions remains the default. If your model requires Responses for
+reasoning and function calls, set the following on **both the API server and the
+deriver/worker** and restart them:
+
+```bash
+LLM_OPENAI_API_MODE=responses
+```
+
+The TOML equivalent is `OPENAI_API_MODE = "responses"` under `[llm]`. This
+selects `POST /responses` under the configured OpenAI base URL for every
+**OpenAI text-generation** call, including fallback attempts. It does not change
+model IDs, credentials, the configured endpoint, or the Anthropic/Gemini
+transports. A ChatGPT subscription does not provide API credentials. Use the
+model ID and reasoning effort available to your API project; for a compatible
+proxy, verify that it implements Responses, not just Chat Completions.
+
+To override the global setting for one model or fallback, add the following
+key to its existing config. For example, a Chat-only backup can coexist with
+a Responses primary:
+
+```toml
+[dream.deduction_model_config.overrides.provider_params]
+api_mode = "responses"
+
+[dream.deduction_model_config.fallback.overrides.provider_params]
+api_mode = "chat_completions"
+```
+
+Only add the fallback override if you have configured that fallback's model
+and transport. In environment variables the first override is
+`DREAM_DEDUCTION_MODEL_CONFIG__OVERRIDES__PROVIDER_PARAMS__API_MODE=responses`.
+To roll back, remove the override(s) and global switch or set them to
+`chat_completions`, then restart the same processes.
+
+| Workload | Model configuration in TOML |
+|---|---|
+| Deriver / observation extraction | `deriver.model_config` |
+| Peer chat/recall, including streamed answers | `dialectic.levels.<level>.model_config` for `minimal`, `low`, `medium`, `high`, `max` |
+| Short and long session summaries | `summary.model_config` |
+| Deduction and peer-card refresh dreams | `dream.deduction_model_config` |
+| Induction dreams | `dream.induction_model_config` |
+| Optional organizer | `organizer.model_config`; its default transport is Anthropic, so change both `transport` and `model` to use OpenAI |
+
+A model config's `thinking_effort` maps to `reasoning.effort`. Use a supported
+fixed effort (for example `low` or `medium` on a model that supports it).
+`max_output_tokens` covers reasoning **and** visible output; the minimal
+dialectic level's default of 250 may leave no room for an answer. Raise
+that level's `MAX_OUTPUT_TOKENS` if needed. Keep a cap for normal use.
+Only for compatible endpoints that reject a cap, `provider_params.omit_max_output_tokens = true`
+omits it and leaves the limit to that endpoint. Stop sequences, token-based
+thinking budgets and unsupported sampling knobs (seed, penalties, top_k) are
+not translated. Sampling parameters that the model itself disallows should
+also be left unset.
+
+Honcho sends `store: false`, retains the ordered output items for the current
+tool loop and replays them beside the results. Opaque reasoning is not sent to
+a different model, SDK client or request route. This is not a promise of zero
+provider retention. Review your provider's data policy. This switch does
+**not** change embeddings, dimension settings, vector storage, or trigger
+re-embedding: OpenAI embeddings continue to use `/embeddings` and
+`embedding.model_config`.
 
 ### Tiered Model Setup
 

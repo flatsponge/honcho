@@ -25,7 +25,7 @@ import openai
 from google.genai import errors as genai_errors
 from tenacity import RetryCallState
 
-from src.exceptions import UpstreamLLMError
+from src.exceptions import ModelRefusalError, UpstreamLLMError
 
 logger = logging.getLogger(__name__)
 
@@ -143,7 +143,7 @@ def llm_retry_condition(
         if outcome is None or not outcome.failed:
             return False
         exc = outcome.exception()
-        if not isinstance(exc, Exception):
+        if not isinstance(exc, Exception) or isinstance(exc, ModelRefusalError):
             return False
         if can_fall_back or not is_non_retryable_client_error(exc):
             return True

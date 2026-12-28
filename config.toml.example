@@ -76,6 +76,9 @@ MAX_MESSAGE_CONTENT_CHARS = 2000  # Max chars per message in tool results
 # Built-in text-generation defaults use openai / gpt-5.4-mini.
 # Embeddings default to openai / text-embedding-3-small.
 OPENAI_API_KEY = "your-api-key-here"
+# Optional for OpenAI text generation only (including fallbacks). Default:
+# chat_completions. This changes neither the selected models nor embeddings.
+# OPENAI_API_MODE = "responses"
 # ANTHROPIC_API_KEY = "your-api-key"
 # GEMINI_API_KEY = "your-api-key"
 
@@ -158,6 +161,7 @@ model = "gpt-5.4-mini"
 # base_url = "https://llm-backup.internal.example/v1"
 # api_key_env = "DERIVER_CUSTOM_BACKUP_API_KEY"
 # [deriver.model_config.overrides.provider_params]
+# api_mode = "responses"  # or "chat_completions" for a Chat-only endpoint
 # verbosity = "low"
 # timeout = 3600.0
 
